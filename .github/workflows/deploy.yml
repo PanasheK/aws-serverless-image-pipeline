@@ -1,0 +1,95 @@
+name: Deploy — Terraform Apply
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        default: dev
+        type: choice
+        options: [dev, staging, prod]
+
+env:
+  TF_VERSION: "1.7.0"
+  AWS_REGION: "eu-west-1"
+
+jobs:
+  deploy:
+    name: Deploy to ${{ github.event.inputs.environment || 'dev' }}
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
+
+    environment:
+      name: ${{ github.event.inputs.environment || 'dev' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies & run tests one final time
+        run: |
+          pip install pillow boto3 pytest
+          pytest tests/ -v
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform init
+        working-directory: terraform
+        run: terraform init -input=false
+
+      - name: Terraform apply
+        working-directory: terraform
+        run: |
+          terraform apply \
+            -var="environment=${{ github.event.inputs.environment || 'dev' }}" \
+            -auto-approve \
+            -input=false
+
+      - name: Capture outputs
+        id: tf_outputs
+        working-directory: terraform
+        run: |
+          echo "source_bucket=$(terraform output -raw source_bucket_name)" >> $GITHUB_OUTPUT
+          echo "lambda_name=$(terraform output -raw lambda_function_name)" >> $GITHUB_OUTPUT
+
+      - name: Smoke test — upload a sample image
+        run: |
+          # Download a small public domain test image
+          curl -sL "https://via.placeholder.com/400.jpg" -o /tmp/test-deploy.jpg
+
+          # Upload to trigger the pipeline
+          aws s3 cp /tmp/test-deploy.jpg \
+            s3://${{ steps.tf_outputs.outputs.source_bucket }}/uploads/ci-smoke-test.jpg
+
+          echo "Uploaded smoke test image. Check CloudWatch logs for Lambda execution."
+
+      - name: Post deployment summary
+        run: |
+          echo "### Deployment complete" >> $GITHUB_STEP_SUMMARY
+          echo "| Resource | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+          echo "| Environment | ${{ github.event.inputs.environment || 'dev' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Source bucket | ${{ steps.tf_outputs.outputs.source_bucket }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Lambda | ${{ steps.tf_outputs.outputs.lambda_name }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Region | ${{ env.AWS_REGION }} |" >> $GITHUB_STEP_SUMMARY
