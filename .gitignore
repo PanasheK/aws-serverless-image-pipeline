@@ -2,6 +2,7 @@
 *.tfstate
 *.tfstate.*
 *.tfvars
+!*.tfvars.example
 .terraform/
 .terraform.lock.hcl
 terraform.tfplan
@@ -29,6 +30,8 @@ wheels/
 .installed.cfg
 *.egg
 MANIFEST
+venv/
+env/
 
 # Testing
 .pytest_cache/
@@ -62,3 +65,7 @@ Thumbs.db
 # Temporary files
 /tmp/
 temp/
+
+# Project specific
+dist/
+*.zip

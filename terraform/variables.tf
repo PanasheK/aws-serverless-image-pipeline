@@ -67,3 +67,26 @@ variable "allowed_image_types" {
   type        = list(string)
   default     = ["uploads/"]
 }
+
+variable "cors_allowed_origins" {
+  description = "List of allowed origins for CORS (use ['*'] for all origins)"
+  type        = list(string)
+  default     = ["*"]
+}
+
+variable "presigned_url_expiry_seconds" {
+  description = "Expiry time for presigned URLs in seconds"
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.presigned_url_expiry_seconds >= 60 && var.presigned_url_expiry_seconds <= 3600
+    error_message = "Presigned URL expiry must be between 60 seconds and 1 hour."
+  }
+}
+
+variable "enable_api_key" {
+  description = "Enable API key authentication via Lambda authorizer"
+  type        = bool
+  default     = false
+}

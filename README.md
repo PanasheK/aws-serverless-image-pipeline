@@ -3,9 +3,9 @@
 [![CI](https://github.com/YOUR_HANDLE/aws-serverless-image-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_HANDLE/aws-serverless-image-pipeline/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**🚀 Production-ready serverless image processing pipeline on AWS**
+**🚀 Production-ready serverless image processing pipeline on AWS with HTTP API Gateway**
 
-Upload an image to S3 → Lambda automatically resizes it → metadata stored in DynamoDB → SNS notification sent. Fully deployed with Terraform and GitHub Actions CI/CD.
+Upload images via a secure API → Lambda automatically resizes them → metadata stored in DynamoDB → SNS notification sent. Features request validation, rate limiting, and optional API key authentication. Fully deployed with Terraform and GitHub Actions CI/CD.
 
 **🔒 Zero secrets required** - Uses AWS OIDC for secure, credential-free deployment from GitHub Actions.
 
@@ -13,9 +13,15 @@ Upload an image to S3 → Lambda automatically resizes it → metadata stored in
 
 ## ✨ Features
 
-- **Event-driven**: Automatic processing on S3 upload
+- **HTTP API Gateway**: Secure, validated API endpoints for image uploads
+- **Request validation**: Content type, file size, and filename validation
+- **Rate limiting**: 100 burst / 50 req/s protection against abuse
+- **Optional authentication**: API key validation via Lambda authorizer
+- **Presigned URLs**: Direct S3 uploads without payload limits
+- **Event-driven processing**: Automatic resizing on S3 upload
 - **Multi-format support**: JPEG, PNG, WebP, GIF, BMP, TIFF
 - **Smart resizing**: Preserves aspect ratio, no upscaling
+- **Status tracking**: Real-time upload and processing status
 - **Metadata tracking**: Complete processing history in DynamoDB
 - **Monitoring**: CloudWatch logs and error alarms
 - **Security-first**: Least-privilege IAM, encrypted storage
@@ -24,32 +30,55 @@ Upload an image to S3 → Lambda automatically resizes it → metadata stored in
 ## 🏗️ Architecture
 
 ```
-┌─────────────┐   s3:ObjectCreated   ┌──────────────────┐   PutObject   ┌──────────────────┐
-│  Source S3  │ ───────────────────► │  Lambda          │ ────────────► │ Destination S3   │
-│  (uploads/) │                      │  Python 3.12     │               │  (processed/)    │
-└─────────────┘                      │  Pillow resize   │               └──────────────────┘
-                                     └────────┬─────────┘
-                                              │
-                                 ┌────────────┴────────────┐
-                                 ▼                         ▼
-                          ┌────────────┐          ┌──────────────┐
-                          │  DynamoDB  │          │     SNS      │
-                          │ (metadata) │          │ (notify)     │
-                          └────────────┘          └──────────────┘
+                          ┌────────────────────────────┐
+                          │     HTTP API Gateway       │
+                          │   POST /upload             │
+                          │   GET  /status/{id}        │
+                          └──────────┬─────────────────┘
+                                     │ invoke
+                                     ▼
+                          ┌────────────────────────────┐
+                          │     API Lambda             │
+                          │   • validate request       │
+                          │   • generate presigned URL │
+                          │   • write pending record   │
+                          └──────┬──────────┬──────────┘
+                                 │          │
+                      presigned  │          │ DynamoDB
+                      URL back   │          │ (status: pending)
+                      to client  │          ▼
+                                 │   ┌─────────────┐
+                                 │   │  DynamoDB   │
+                                 │   └─────────────┘
+                                 ▼
+                       Client uploads directly
+                          to S3 via presigned URL
+                                 │
+                          S3 PutObject event
+                                 │
+                                 ▼
+                      ┌──────────────────────┐
+                      │  Processor Lambda    │
+                      │  resize + metadata   │
+                      │  + SNS notify        │
+                      └──────────────────────┘
 ```
 
 ## 📦 What Gets Created
 
 | Resource | Purpose | Configuration |
 |---|---|---|
+| **HTTP API Gateway** | Image upload API | CORS, rate limiting, optional auth |
+| **API Lambda Function** | Request handling | Python 3.12, 256MB RAM, 10s timeout |
+| **Processor Lambda** | Image processing | Python 3.12, 512MB RAM, 30s timeout |
 | **S3 Source Bucket** | Image uploads | Versioning, encryption, public access blocked |
 | **S3 Destination Bucket** | Processed images | Encryption, public access blocked |
-| **Lambda Function** | Image processor | Python 3.12, 512MB RAM, 30s timeout |
 | **DynamoDB Table** | Metadata storage | Pay-per-request, TTL enabled, PITR |
 | **SNS Topic** | Notifications | Processing completion alerts |
 | **CloudWatch Logs** | Function logs | 14-day retention |
-| **IAM Role** | Lambda permissions | Least-privilege access |
-| **CloudWatch Alarm** | Error monitoring | Triggers on Lambda errors |
+| **IAM Roles** | Lambda permissions | Least-privilege access |
+| **CloudWatch Alarms** | Error monitoring | Triggers on Lambda errors |
+| **Lambda Authorizer** | API authentication | Optional, SSM-stored keys |
 
 ## 🚀 Quick Start
 
@@ -93,6 +122,26 @@ terraform apply -var="environment=dev"
 
 ### 5. Test the Pipeline
 
+**Via API (Recommended):**
+```bash
+# Get API endpoint from Terraform outputs
+API_URL=$(terraform output -raw api_endpoint)
+
+# Request presigned URL
+curl -X POST $API_URL/upload \
+  -H "Content-Type: application/json" \
+  -d '{"filename":"test.jpg","content_type":"image/jpeg","file_size":204800}'
+
+# Upload image using the presigned URL from response
+curl -X PUT "PRESIGNED_URL_FROM_ABOVE" \
+  -H "Content-Type: image/jpeg" \
+  --data-binary @test.jpg
+
+# Check processing status
+curl $API_URL/status/UPLOAD_ID_FROM_RESPONSE
+```
+
+**Via Direct S3 Upload (Legacy):**
 ```bash
 # Use the test command from Terraform outputs
 aws s3 cp your-image.jpg s3://YOUR_SOURCE_BUCKET/uploads/test.jpg
@@ -124,6 +173,79 @@ make lint validate test
 
 *No upscaling - images smaller than target size remain unchanged
 
+## 🌐 API Usage
+
+### Upload Endpoint
+
+**POST** `/upload`
+
+Request body:
+```json
+{
+  "filename": "photo.jpg",
+  "content_type": "image/jpeg",
+  "file_size": 204800
+}
+```
+
+Response:
+```json
+{
+  "upload_id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+  "upload_url": "https://bucket.s3.amazonaws.com/uploads/...",
+  "expires_in": 300
+}
+```
+
+### Status Endpoint
+
+**GET** `/status/{uploadId}`
+
+Response (pending):
+```json
+{
+  "upload_id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+  "status": "pending",
+  "filename": "photo.jpg",
+  "created_at": "2024-01-01T00:00:00Z"
+}
+```
+
+Response (processed):
+```json
+{
+  "upload_id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+  "status": "processed",
+  "filename": "photo.jpg",
+  "created_at": "2024-01-01T00:00:00Z",
+  "processed_at": "2024-01-01T00:01:00Z",
+  "variants": {
+    "thumbnail": "processed/uploads/.../photo_thumbnail.jpg",
+    "web": "processed/uploads/.../photo_web.jpg"
+  }
+}
+```
+
+### Validation Rules
+
+- **Allowed content types**: `image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/bmp`, `image/tiff`
+- **Maximum file size**: 10 MB (10,485,760 bytes)
+- **Filename**: Required, non-empty string, no path traversal characters
+- **Rate limiting**: 100 burst requests, 50 requests/second steady state
+
+### Authentication (Optional)
+
+When API key authentication is enabled:
+
+```bash
+curl -X POST $API_URL/upload \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: your-api-key" \
+  -d '{"filename":"test.jpg","content_type":"image/jpeg","file_size":204800}'
+```
+
+Enable authentication by setting `enable_api_key = true` in Terraform variables.
+
 ## ⚙️ Configuration
 
 Customize your deployment with Terraform variables:
@@ -133,8 +255,18 @@ terraform apply \
   -var="environment=prod" \
   -var="aws_region=us-west-2" \
   -var="lambda_memory_mb=1024" \
-  -var="notification_email=alerts@company.com"
+  -var="notification_email=alerts@company.com" \
+  -var="enable_api_key=true" \
+  -var="cors_allowed_origins=[\"https://myapp.com\"]"
 ```
+
+### API Gateway Variables
+
+| Variable | Description | Default |
+|---|---|---|
+| `cors_allowed_origins` | Allowed CORS origins | `["*"]` |
+| `presigned_url_expiry_seconds` | Presigned URL expiry | `300` |
+| `enable_api_key` | Enable API key auth | `false` |
 
 See [terraform.tfvars.example](terraform/terraform.tfvars.example) for all options.
 
@@ -143,11 +275,15 @@ See [terraform.tfvars.example](terraform/terraform.tfvars.example) for all optio
 ### Project Structure
 ```
 ├── src/
-│   └── handler.py              # Lambda function code
+│   ├── handler.py              # Processor Lambda function
+│   ├── api_handler.py          # API Gateway Lambda function
+│   └── authorizer.py           # Optional API key authorizer
 ├── tests/
-│   └── test_handler.py         # Unit tests (71% coverage)
+│   ├── test_handler.py         # Processor Lambda tests
+│   └── test_api_handler.py     # API Lambda tests
 ├── terraform/
-│   ├── main.tf                 # Infrastructure definition
+│   ├── main.tf                 # Core infrastructure
+│   ├── api_gateway.tf          # API Gateway resources
 │   ├── variables.tf            # Input variables
 │   ├── outputs.tf              # Output values
 │   └── versions.tf             # Provider versions
