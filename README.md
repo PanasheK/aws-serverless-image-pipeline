@@ -381,7 +381,6 @@ aws dynamodb scan --table-name YOUR_TABLE_NAME
 ## 📚 Learn More
 
 - **[Detailed Deployment Guide](DEPLOYMENT.md)** - Step-by-step setup instructions
-- **[Architecture Deep Dive](ARTICLE.md)** - Technical implementation details
 - **[AWS Lambda Best Practices](https://docs.aws.amazon.com/lambda/latest/dg/best-practices.html)**
 - **[Terraform AWS Provider](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)**
 
