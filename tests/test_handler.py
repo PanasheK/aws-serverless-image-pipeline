@@ -145,7 +145,7 @@ def test_process_record_skips_non_image(mock_download, mock_upload, mock_save, m
 # ---------------------------------------------------------------------------
 
 @patch("src.handler.process_record")
-def test_lambda_handler_calls_process_for_each_record(mock_process):
+def test_lambda_handler_calls_process_for_each_record(mock_process, lambda_context):
     mock_process.return_value = {"status": "processed"}
     event = {
         "Records": [
@@ -153,6 +153,6 @@ def test_lambda_handler_calls_process_for_each_record(mock_process):
             {"s3": {"bucket": {"name": "b"}, "object": {"key": "img2.jpg", "size": 0}}},
         ]
     }
-    response = handler.lambda_handler(event, {})
+    response = handler.lambda_handler(event, lambda_context)
     assert response["statusCode"] == 200
     assert mock_process.call_count == 2

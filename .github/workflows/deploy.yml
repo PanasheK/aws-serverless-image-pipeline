@@ -46,7 +46,7 @@ jobs:
 
       - name: Install dependencies & run tests one final time
         run: |
-          pip install pillow boto3 pytest
+          pip install pillow boto3 pytest aws-lambda-powertools aws-xray-sdk
           pytest tests/ -v
 
       - name: Set up Terraform

@@ -13,13 +13,15 @@ import boto3
 import json
 import os
 import io
-import logging
 import urllib.parse
 from datetime import datetime, timezone
 from PIL import Image
+from aws_lambda_powertools import Logger, Tracer, Metrics
+from aws_lambda_powertools.metrics import MetricUnit
 
-logger = logging.getLogger()
-logger.setLevel(logging.INFO)
+logger = Logger(service="image-processor")
+tracer = Tracer(service="image-processor")
+metrics = Metrics(namespace="ServerlessImagePipeline", service="image-processor")
 
 DESTINATION_BUCKET = os.environ["DESTINATION_BUCKET"]
 DYNAMODB_TABLE     = os.environ["DYNAMODB_TABLE"]
@@ -54,6 +56,9 @@ def get_sns_client():
     return _sns_client
 
 
+@logger.inject_lambda_context(log_event=False)
+@tracer.capture_lambda_handler
+@metrics.log_metrics(capture_cold_start_metric=True)
 def lambda_handler(event, context):
     """Entry point — processes each S3 record in the event."""
     results = []
@@ -61,6 +66,9 @@ def lambda_handler(event, context):
     for record in event["Records"]:
         result = process_record(record)
         results.append(result)
+
+    processed_count = sum(1 for r in results if r["status"] == "processed")
+    metrics.add_metric(name="ImagesProcessed", unit=MetricUnit.Count, value=processed_count)
 
     logger.info("Processed %d image(s)", len(results))
     return {"statusCode": 200, "body": json.dumps(results)}
@@ -71,30 +79,30 @@ def process_record(record):
     object_key    = urllib.parse.unquote_plus(record["s3"]["object"]["key"])
     file_size     = record["s3"]["object"].get("size", 0)
 
+    logger.append_keys(source_bucket=source_bucket, object_key=object_key)
     logger.info("Processing s3://%s/%s", source_bucket, object_key)
 
-    # Skip files that are not images
     if not is_image(object_key):
         logger.warning("Skipping non-image file: %s", object_key)
         return {"key": object_key, "status": "skipped", "reason": "not an image"}
 
-    # Download original image
-    image_bytes = download_image(source_bucket, object_key)
+    with tracer.provider.in_subsegment("s3-download") as subsegment:
+        image_bytes = download_image(source_bucket, object_key)
+        subsegment.put_metadata("file_size_bytes", file_size)
     original_image = Image.open(io.BytesIO(image_bytes))
     original_format = original_image.format or "JPEG"
     original_size = original_image.size
 
     processed_keys = {}
 
-    # Resize and upload each size variant
-    for size_name, dimensions in SIZES.items():
-        resized_image = resize_image(original_image, dimensions)
-        destination_key = build_destination_key(object_key, size_name)
-        upload_image(resized_image, original_format, DESTINATION_BUCKET, destination_key)
-        processed_keys[size_name] = destination_key
-        logger.info("Uploaded %s variant to %s", size_name, destination_key)
+    with tracer.provider.in_subsegment("resize-and-upload"):
+        for size_name, dimensions in SIZES.items():
+            resized_image = resize_image(original_image, dimensions)
+            destination_key = build_destination_key(object_key, size_name)
+            upload_image(resized_image, original_format, DESTINATION_BUCKET, destination_key)
+            processed_keys[size_name] = destination_key
+            logger.info("Uploaded %s variant to %s", size_name, destination_key)
 
-    # Store metadata in DynamoDB
     metadata = {
         "image_id":          object_key,
         "source_bucket":     source_bucket,
@@ -108,9 +116,9 @@ def process_record(record):
         "processed_at":      datetime.now(timezone.utc).isoformat(),
         "status":            "processed",
     }
-    save_metadata(metadata)
+    with tracer.provider.in_subsegment("dynamodb-write"):
+        save_metadata(metadata)
 
-    # Publish SNS notification
     publish_notification(object_key, processed_keys, original_size)
 
     return {"key": object_key, "status": "processed", "variants": processed_keys}
@@ -182,7 +190,6 @@ def save_metadata(metadata: dict) -> None:
     """Persist image metadata to DynamoDB."""
     dynamodb = get_dynamodb()
     table = dynamodb.Table(DYNAMODB_TABLE)
-    # DynamoDB does not support float; convert PIL int dimensions directly
     table.put_item(Item=metadata)
     logger.info("Metadata saved to DynamoDB for %s", metadata["image_id"])
 

@@ -41,15 +41,15 @@ resource "aws_apigatewayv2_stage" "default" {
   access_log_settings {
     destination_arn = aws_cloudwatch_log_group.api_gateway.arn
     format = jsonencode({
-      requestId      = "$context.requestId"
-      ip             = "$context.identity.sourceIp"
-      requestTime    = "$context.requestTime"
-      httpMethod     = "$context.httpMethod"
-      routeKey       = "$context.routeKey"
-      status         = "$context.status"
-      protocol       = "$context.protocol"
-      responseLength = "$context.responseLength"
-      error          = "$context.error.message"
+      requestId        = "$context.requestId"
+      ip               = "$context.identity.sourceIp"
+      requestTime      = "$context.requestTime"
+      httpMethod       = "$context.httpMethod"
+      routeKey         = "$context.routeKey"
+      status           = "$context.status"
+      protocol         = "$context.protocol"
+      responseLength   = "$context.responseLength"
+      error            = "$context.error.message"
       integrationError = "$context.integrationErrorMessage"
     })
   }
@@ -77,15 +77,21 @@ resource "aws_lambda_function" "api_handler" {
   runtime          = "python3.12"
   filename         = data.archive_file.lambda_zip.output_path
   source_code_hash = data.archive_file.lambda_zip.output_base64sha256
-  memory_size      = 256  # Lightweight - no image processing
+  memory_size      = 256 # Lightweight - no image processing
   timeout          = 10
-  architectures    = ["x86_64"]
+  architectures    = [var.lambda_architecture]
+
+  tracing_config {
+    mode = "Active"
+  }
 
   environment {
     variables = {
-      SOURCE_BUCKET      = aws_s3_bucket.source.bucket
-      DYNAMODB_TABLE     = aws_dynamodb_table.image_metadata.name
-      URL_EXPIRY_SECONDS = var.presigned_url_expiry_seconds
+      SOURCE_BUCKET                = aws_s3_bucket.source.bucket
+      DYNAMODB_TABLE               = aws_dynamodb_table.image_metadata.name
+      URL_EXPIRY_SECONDS           = var.presigned_url_expiry_seconds
+      POWERTOOLS_SERVICE_NAME      = "api-handler"
+      POWERTOOLS_METRICS_NAMESPACE = "ServerlessImagePipeline"
     }
   }
 
@@ -122,7 +128,7 @@ data "aws_iam_policy_document" "api_lambda_permissions" {
     actions = [
       "dynamodb:PutItem",
       "dynamodb:GetItem",
-      "dynamodb:Scan",  # For querying by upload_id
+      "dynamodb:Scan", # For querying by upload_id
       "dynamodb:UpdateItem",
     ]
     resources = [aws_dynamodb_table.image_metadata.arn]
@@ -137,6 +143,16 @@ data "aws_iam_policy_document" "api_lambda_permissions" {
       "logs:PutLogEvents",
     ]
     resources = ["arn:aws:logs:*:*:*"]
+  }
+
+  # Send trace data to X-Ray
+  statement {
+    effect = "Allow"
+    actions = [
+      "xray:PutTraceSegments",
+      "xray:PutTelemetryRecords",
+    ]
+    resources = ["*"]
   }
 }
 
@@ -164,7 +180,7 @@ resource "aws_apigatewayv2_integration" "api_handler" {
   integration_type       = "AWS_PROXY"
   integration_uri        = aws_lambda_function.api_handler.invoke_arn
   payload_format_version = "2.0"
-  timeout_milliseconds   = 10000  # 10 seconds to match Lambda timeout
+  timeout_milliseconds   = 10000 # 10 seconds to match Lambda timeout
 }
 
 # Route: POST /upload
@@ -200,9 +216,9 @@ resource "aws_lambda_function" "authorizer" {
   runtime          = "python3.12"
   filename         = data.archive_file.lambda_zip.output_path
   source_code_hash = data.archive_file.lambda_zip.output_base64sha256
-  memory_size      = 128  # Minimal memory for simple auth check
+  memory_size      = 128 # Minimal memory for simple auth check
   timeout          = 5
-  architectures    = ["x86_64"]
+  architectures    = [var.lambda_architecture]
 
   environment {
     variables = {
@@ -265,7 +281,7 @@ resource "aws_apigatewayv2_authorizer" "api_key_auth" {
   identity_sources = ["$request.header.X-Api-Key"]
   name             = "${local.prefix}-api-key-authorizer"
 
-  authorizer_result_ttl_in_seconds = 300  # Cache for 5 minutes
+  authorizer_result_ttl_in_seconds = 300 # Cache for 5 minutes
 }
 
 # Lambda permission for API Gateway to invoke authorizer
@@ -284,13 +300,13 @@ resource "aws_ssm_parameter" "api_key" {
   name        = "/${local.prefix}/api-key"
   description = "API key for image upload API authentication"
   type        = "SecureString"
-  value       = "change-me-${random_id.suffix.hex}"  # Placeholder value
+  value       = "change-me-${random_id.suffix.hex}" # Placeholder value
 
   tags = {
     Name = "${local.prefix}-api-key"
   }
 
   lifecycle {
-    ignore_changes = [value]  # Don't overwrite if user updates the key
+    ignore_changes = [value] # Don't overwrite if user updates the key
   }
 }

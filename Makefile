@@ -29,7 +29,7 @@ setup: install setup-aws
 install:
 	@echo "📦 Installing Python dependencies..."
 	python3 -m venv venv
-	. venv/bin/activate && pip install pillow boto3 pytest pytest-cov
+	. venv/bin/activate && pip install pillow boto3 pytest pytest-cov aws-lambda-powertools aws-xray-sdk
 
 test:
 	@echo "🧪 Running unit tests..."

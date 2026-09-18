@@ -175,6 +175,16 @@ data "aws_iam_policy_document" "lambda_permissions" {
     ]
     resources = ["arn:aws:logs:*:*:*"]
   }
+
+  # Send trace data to X-Ray
+  statement {
+    effect = "Allow"
+    actions = [
+      "xray:PutTraceSegments",
+      "xray:PutTelemetryRecords",
+    ]
+    resources = ["*"]
+  }
 }
 
 resource "aws_iam_role_policy" "lambda_permissions" {
@@ -194,15 +204,22 @@ resource "aws_cloudwatch_log_group" "lambda" {
 # ---------------------------------------------------------------------------
 # Lambda — package source code into a zip with dependencies
 # ---------------------------------------------------------------------------
+locals {
+  # Pillow ships compiled C extensions, so the deployment package must be
+  # built for the same instruction set the Lambda functions run on.
+  pip_platform = var.lambda_architecture == "arm64" ? "manylinux2014_aarch64" : "manylinux2014_x86_64"
+}
+
 resource "null_resource" "install_dependencies" {
   triggers = {
     requirements = filemd5("${path.module}/../requirements.txt")
+    architecture = var.lambda_architecture
   }
 
   provisioner "local-exec" {
     command = <<-EOT
       mkdir -p ${path.module}/../dist/package
-      pip install -r ${path.module}/../requirements.txt -t ${path.module}/../dist/package --platform manylinux2014_x86_64 --only-binary=:all:
+      pip install -r ${path.module}/../requirements.txt -t ${path.module}/../dist/package --platform ${local.pip_platform} --only-binary=:all:
       cp -r ${path.module}/../src/* ${path.module}/../dist/package/
       cd ${path.module}/../dist/package && zip -r ../lambda.zip .
     EOT
@@ -228,13 +245,19 @@ resource "aws_lambda_function" "image_processor" {
   source_code_hash = data.archive_file.lambda_zip.output_base64sha256
   memory_size      = var.lambda_memory_mb
   timeout          = var.lambda_timeout_seconds
-  architectures    = ["x86_64"]
+  architectures    = [var.lambda_architecture]
+
+  tracing_config {
+    mode = "Active"
+  }
 
   environment {
     variables = {
-      DESTINATION_BUCKET = aws_s3_bucket.destination.bucket
-      DYNAMODB_TABLE     = aws_dynamodb_table.image_metadata.name
-      SNS_TOPIC_ARN      = aws_sns_topic.image_processed.arn
+      DESTINATION_BUCKET           = aws_s3_bucket.destination.bucket
+      DYNAMODB_TABLE               = aws_dynamodb_table.image_metadata.name
+      SNS_TOPIC_ARN                = aws_sns_topic.image_processed.arn
+      POWERTOOLS_SERVICE_NAME      = "image-processor"
+      POWERTOOLS_METRICS_NAMESPACE = "ServerlessImagePipeline"
     }
   }
 

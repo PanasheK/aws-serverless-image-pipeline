@@ -1,0 +1,84 @@
+name: Monthly Lambda Power Tuning
+
+# Re-checks the optimal memory setting for the image processor Lambda on a
+# schedule, since the ideal memory/cost tradeoff shifts as the code changes
+# (a new Pillow version, an extra DynamoDB write, larger images, etc).
+# Requires the AWS Lambda Power Tuning state machine
+# (https://github.com/alexcasalboni/aws-lambda-power-tuning) to already be
+# deployed in the target account — this workflow only invokes it.
+
+on:
+  schedule:
+    - cron: "0 9 1 * *" # 09:00 UTC on the 1st of every month
+  workflow_dispatch: {}
+
+env:
+  AWS_REGION: "eu-west-1"
+
+jobs:
+  tune:
+    name: Run Power Tuning against the image processor
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Start Power Tuning execution
+        id: start
+        run: |
+          EXECUTION_ARN=$(aws stepfunctions start-execution \
+            --state-machine-arn "${{ secrets.POWER_TUNING_STATE_MACHINE_ARN }}" \
+            --input "{\"lambdaARN\":\"${{ secrets.PROCESSOR_LAMBDA_ARN }}\",\"powerValues\":[512,1024,1536,2048,3008],\"num\":10,\"payload\":{},\"parallelInvocation\":true,\"strategy\":\"cost\"}" \
+            --query "executionArn" --output text)
+          echo "execution_arn=$EXECUTION_ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for execution to complete
+        run: |
+          STATUS="RUNNING"
+          for i in $(seq 1 30); do
+            STATUS=$(aws stepfunctions describe-execution \
+              --execution-arn "${{ steps.start.outputs.execution_arn }}" \
+              --query "status" --output text)
+            if [ "$STATUS" != "RUNNING" ]; then
+              break
+            fi
+            sleep 10
+          done
+          echo "Final status: $STATUS"
+          if [ "$STATUS" != "SUCCEEDED" ]; then
+            echo "Power Tuning execution did not succeed (status: $STATUS)"
+            exit 1
+          fi
+
+      - name: Fetch result
+        id: result
+        run: |
+          OUTPUT=$(aws stepfunctions describe-execution \
+            --execution-arn "${{ steps.start.outputs.execution_arn }}" \
+            --query "output" --output text)
+          echo "$OUTPUT" > power-tuning-result.json
+          cat power-tuning-result.json
+
+      - name: Upload result as build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: power-tuning-result
+          path: power-tuning-result.json
+
+      - name: Notify Slack
+        if: env.SLACK_WEBHOOK_URL != ''
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          RESULT=$(cat power-tuning-result.json)
+          curl -sf -X POST -H 'Content-type: application/json' \
+            --data "{\"text\":\"Monthly Lambda Power Tuning finished for the image processor.\nExecution: ${{ steps.start.outputs.execution_arn }}\nResult: \`$RESULT\`\"}" \
+            "$SLACK_WEBHOOK_URL"

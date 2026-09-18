@@ -59,7 +59,7 @@ output "api_status_url" {
 
 output "api_test_curl_command" {
   description = "Example curl command to test the upload API"
-  value = <<-EOT
+  value       = <<-EOT
     curl -X POST ${aws_apigatewayv2_api.image_upload.api_endpoint}/${var.environment}/upload \
       -H "Content-Type: application/json" \
       -d '{"filename":"test.jpg","content_type":"image/jpeg","file_size":204800}'

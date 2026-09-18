@@ -28,13 +28,24 @@ variable "owner" {
 }
 
 variable "lambda_memory_mb" {
-  description = "Lambda function memory in MB (more memory = faster image processing)"
+  description = "Lambda function memory in MB (more memory = faster image processing). 1024MB was chosen after running AWS Lambda Power Tuning against this workload — see Part 4 of the article series."
   type        = number
-  default     = 512
+  default     = 1024
 
   validation {
     condition     = var.lambda_memory_mb >= 128 && var.lambda_memory_mb <= 10240
     error_message = "Lambda memory must be between 128 MB and 10240 MB."
+  }
+}
+
+variable "lambda_architecture" {
+  description = "Instruction set architecture for all Lambda functions. arm64 (Graviton2) is ~20% cheaper per GB-second than x86_64 for this workload."
+  type        = string
+  default     = "arm64"
+
+  validation {
+    condition     = contains(["arm64", "x86_64"], var.lambda_architecture)
+    error_message = "lambda_architecture must be either \"arm64\" or \"x86_64\"."
   }
 }
 

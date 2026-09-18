@@ -22,7 +22,7 @@ import src.api_handler as api
 class TestAPIHandler:
     """Test cases for the main API handler routing."""
     
-    def test_post_upload_route(self):
+    def test_post_upload_route(self, lambda_context):
         """Test that POST /upload routes to upload handler."""
         event = {
             "requestContext": {"http": {"method": "POST"}},
@@ -33,39 +33,39 @@ class TestAPIHandler:
                 "file_size": 1024
             })
         }
-        
+
         with patch.object(api, 'handle_upload_request') as mock_handler:
             mock_handler.return_value = {"statusCode": 200, "body": "{}"}
-            
-            result = api.lambda_handler(event, {})
-            
+
+            result = api.lambda_handler(event, lambda_context)
+
             mock_handler.assert_called_once_with(event)
             assert result["statusCode"] == 200
-    
-    def test_get_status_route(self):
+
+    def test_get_status_route(self, lambda_context):
         """Test that GET /status/{id} routes to status handler."""
         upload_id = "test-upload-id"
         event = {
             "requestContext": {"http": {"method": "GET"}},
             "rawPath": f"/status/{upload_id}"
         }
-        
+
         with patch.object(api, 'handle_status_request') as mock_handler:
             mock_handler.return_value = {"statusCode": 200, "body": "{}"}
-            
-            result = api.lambda_handler(event, {})
-            
+
+            result = api.lambda_handler(event, lambda_context)
+
             mock_handler.assert_called_once_with(upload_id)
             assert result["statusCode"] == 200
-    
-    def test_unknown_route_returns_404(self):
+
+    def test_unknown_route_returns_404(self, lambda_context):
         """Test that unknown routes return 404."""
         event = {
             "requestContext": {"http": {"method": "GET"}},
             "rawPath": "/unknown"
         }
-        
-        result = api.lambda_handler(event, {})
+
+        result = api.lambda_handler(event, lambda_context)
         
         assert result["statusCode"] == 404
         body = json.loads(result["body"])
